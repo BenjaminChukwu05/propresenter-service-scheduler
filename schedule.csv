@@ -1,0 +1,26 @@
+service,start,end,label
+First Service,07:15,07:30,Sunday School
+First Service,07:30,07:35,Opening Prayer
+First Service,07:35,07:50,Praise and Worship
+First Service,07:50,08:40,Word
+First Service,08:40,08:45,Offering
+First Service,08:45,08:48,News
+First Service,08:48,08:50,First Timers
+First Service,08:50,08:55,Closing Prayer
+Second Service,09:00,09:05,Opening Prayer
+Second Service,09:05,09:20,Praise and Worship
+Second Service,09:20,09:45,Word (Drama)
+Second Service,09:45,10:10,Word
+Second Service,10:10,10:15,Offering
+Second Service,10:15,10:18,News
+Second Service,10:18,10:20,First Timers
+Second Service,10:20,10:25,Closing Prayer
+Third Service,10:30,10:45,Sunday School
+Third Service,10:45,10:50,Opening Prayer
+Third Service,10:50,11:05,Praise and Worship
+Third Service,11:05,11:30,Word (Drama)
+Third Service,11:30,11:55,Word
+Third Service,11:55,12:00,Offering
+Third Service,12:00,12:03,News
+Third Service,12:03,12:05,First Timers
+Third Service,12:05,12:10,Closing Prayer
