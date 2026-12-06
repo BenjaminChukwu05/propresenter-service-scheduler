@@ -4,7 +4,7 @@ ProPresenter service scheduler
 
 Follows the PC clock and, for every segment in the order of service:
   - at the start time : sets the timer to the segment length, resets and starts it
-  - 3 min before end  : shows a stage message (only for segments of 10+ min)
+  - 4 min before end  : shows a stage message (only for segments of 10+ min)
   - at the end time   : hides the stage message and stops the timer
 
 Needs only Python 3.8+ (no extra packages) and ProPresenter's Network API
@@ -121,7 +121,7 @@ def find_timer():
     for t in api("GET", "/timers"):
         if t["id"]["name"] == TIMER_NAME:
             return t
-    raise SystemExit(f'No timer named "{TIMER_NAME}" found in ProPresenter.')
+    raise RuntimeError(f'No timer named "{TIMER_NAME}" found in ProPresenter.')
 
 
 def start_timer(seconds):
@@ -145,38 +145,54 @@ def hide_stage_message():
     api("DELETE", "/stage/message")
 
 
-_flash_stop = threading.Event()
+_flash_stop = None
+_flash_thread = None
 
 
 def stop_flashing():
-    _flash_stop.set()
+    """Cancel and join the current worker before another can write messages."""
+    global _flash_stop, _flash_thread
+    if _flash_thread is not None:
+        _flash_stop.set()
+        _flash_thread.join()
+        _flash_thread = None
+        _flash_stop = None
 
 
-def _flash_worker(text, seconds, leave_on):
-    end = time.time() + seconds
+def wait_for_flashing():
+    if _flash_thread is not None:
+        _flash_thread.join()
+
+
+def _flash_worker(text, seconds, leave_on, cancelled):
+    end = time.monotonic() + seconds
     on = True
-    while time.time() < end and not _flash_stop.is_set():
-        try:
-            show_stage_message(text) if on else hide_stage_message()
-        except Exception as exc:
-            print("  ! flash failed:", exc)
-            break
-        on = not on
-        time.sleep(1)
     try:
-        if leave_on and not _flash_stop.is_set():
-            show_stage_message(text)      # stay visible, steady
-        else:
-            hide_stage_message()
-    except Exception:
-        pass
+        while time.monotonic() < end and not cancelled.is_set():
+            show_stage_message(text) if on else hide_stage_message()
+            on = not on
+            cancelled.wait(min(1, max(0, end - time.monotonic())))
+    except Exception as exc:
+        print("  ! flash failed:", exc)
+    finally:
+        try:
+            if leave_on and not cancelled.is_set():
+                show_stage_message(text)
+            else:
+                hide_stage_message()
+        except Exception as exc:
+            print("  ! message cleanup failed:", exc)
 
 
 def flash_message(text, seconds, leave_on=False):
-    """Flash a stage message on/off every second in the background."""
-    _flash_stop.clear()
-    threading.Thread(target=_flash_worker, args=(text, seconds, leave_on),
-                     daemon=True).start()
+    """Only one worker may control the stage message at a time."""
+    global _flash_stop, _flash_thread
+    stop_flashing()
+    _flash_stop = threading.Event()
+    _flash_thread = threading.Thread(
+        target=_flash_worker, args=(text, seconds, leave_on, _flash_stop),
+        daemon=True)
+    _flash_thread.start()
 
 
 def flash_time_up():
@@ -203,8 +219,7 @@ def build_events(day):
             secs = int((e - s).total_seconds())
             mins = secs // 60
             events.append((s, f"[{service}] START {label} ({mins} min)",
-                           lambda secs=secs: (stop_flashing(), hide_stage_message(),
-                                              start_timer(secs))))
+                           lambda secs=secs: start_timer(secs)))
             if mins >= MIN_LENGTH_FOR_WARNING:
                 events.append((e - timedelta(minutes=WARN_MINUTES),
                                f"[{service}] WARNING {label}",
@@ -213,8 +228,9 @@ def build_events(day):
             events.append((e, f"[{service}] END {label}",
                            (lambda: (stop_timer(), flash_time_up()))
                            if (long_seg or FLASH_ALL_SEGMENTS)
-                           else (lambda: (hide_stage_message(), stop_timer()))))
-    events.sort(key=lambda x: x[0])
+                           else stop_timer))
+    # End the old timer before starting the next, even with unordered CSV rows.
+    events.sort(key=lambda x: (x[0], 0 if "] END " in x[1] else 1))
     return events
 
 
@@ -276,35 +292,44 @@ def main():
     fired = set()
     now = datetime.now()
 
-    # If started mid-segment, catch up: run the current segment's start now.
-    for i, (when, desc, fn) in enumerate(events):
-        if when <= now:
-            fired.add(i)
-    for i, (when, desc, fn) in enumerate(events):
-        if "START" in desc and when <= now:
-            nxt_end = next((w for w, d, _ in events[i + 1:] if "END" in d), None)
-            if nxt_end and now < nxt_end:
-                remaining = int((nxt_end - now).total_seconds())
-                print(f"Joined mid-segment: {desc} - {remaining // 60}m left")
-                try:
-                    start_timer(remaining)
-                except Exception as exc:
-                    print("  ! failed:", exc)
-
-    while True:
-        now = datetime.now()
+    try:
+        # If started mid-segment, catch up: run the current segment's start now.
         for i, (when, desc, fn) in enumerate(events):
-            if i not in fired and when <= now:
+            if when <= now:
                 fired.add(i)
-                print(now.strftime("%H:%M:%S"), desc)
-                try:
-                    fn()
-                except Exception as exc:  # keep running even if one call fails
-                    print("  ! failed:", exc)
-        if len(fired) == len(events):
-            print("All services finished. Done.")
-            return
-        time.sleep(1)
+        for i, (when, desc, fn) in enumerate(events):
+            if "START" in desc and when <= now:
+                nxt_end = next((w for w, d, _ in events[i + 1:] if "END" in d), None)
+                if nxt_end and now < nxt_end:
+                    remaining = int((nxt_end - now).total_seconds())
+                    print(f"Joined mid-segment: {desc} - {remaining // 60}m left")
+                    try:
+                        start_timer(remaining)
+                    except Exception as exc:
+                        print("  ! failed:", exc)
+
+        while True:
+            now = datetime.now()
+            for i, (when, desc, fn) in enumerate(events):
+                if i not in fired and when <= now:
+                    fired.add(i)
+                    print(now.strftime("%H:%M:%S"), desc)
+                    try:
+                        fn()
+                    except Exception as exc:  # keep running even if one call fails
+                        print("  ! failed:", exc)
+            if len(fired) == len(events):
+                wait_for_flashing()
+                print("All services finished. Done.")
+                return
+            time.sleep(1)
+    finally:
+        stop_flashing()
+        for cleanup in (stop_timer, hide_stage_message):
+            try:
+                cleanup()
+            except Exception as exc:
+                print("  ! shutdown cleanup failed:", exc)
 
 
 if __name__ == "__main__":
