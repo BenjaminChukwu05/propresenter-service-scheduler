@@ -90,8 +90,10 @@ def load_schedule(path):
             try:
                 svc = row["service"].strip()
                 start, end = row["start"].strip(), row["end"].strip()
-                datetime.strptime(start, "%H:%M")
-                datetime.strptime(end, "%H:%M")
+                start = datetime.strptime(start, "%H:%M").strftime("%H:%M")
+                end = datetime.strptime(end, "%H:%M").strftime("%H:%M")
+                if not svc or not row["label"].strip():
+                    raise ValueError("service and label must not be empty")
                 if end <= start:
                     raise ValueError("end must be after start")
                 services.setdefault(svc, []).append((start, end, row["label"].strip()))
@@ -99,6 +101,12 @@ def load_schedule(path):
                 raise SystemExit(f"Problem in {path} on line {n}: {exc}  ({row})")
     if not services:
         raise SystemExit(f"{path} has no rows.")
+    ordered = sorted((start, end, svc, label)
+                     for svc, rows in services.items()
+                     for start, end, label in rows)
+    for previous, current in zip(ordered, ordered[1:]):
+        if current[0] < previous[1]:
+            raise SystemExit(f"Overlapping schedule items: {previous} and {current}")
     return services
 
 
@@ -246,17 +254,10 @@ def main():
     p.add_argument("--schedule", default=None, help="path to schedule CSV")
     p.add_argument("--test-message", action="store_true",
                    help="show the warning, then flash TIME IS UP, then exit")
+    p.add_argument("--use-built-in", action="store_true",
+                   help="explicitly use the built-in example schedule")
     args = p.parse_args()
     HOST, PORT = args.host, args.port
-
-    global SERVICES
-    sched_path = args.schedule or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), SCHEDULE_FILE)
-    if os.path.exists(sched_path):
-        SERVICES = load_schedule(sched_path)
-        print(f"Loaded schedule from {sched_path}")
-    else:
-        print(f"{sched_path} not found - using the built-in schedule.")
 
     if args.check:
         info = api("GET", "/version")
@@ -277,6 +278,19 @@ def main():
         print("Done.")
         return
 
+    global SERVICES
+    sched_path = args.schedule or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), SCHEDULE_FILE)
+    if args.use_built_in:
+        if args.schedule:
+            p.error("--use-built-in cannot be combined with --schedule")
+        print("Using built-in example schedule.")
+    elif os.path.isfile(sched_path):
+        SERVICES = load_schedule(sched_path)
+        print(f"Loaded schedule from {sched_path}")
+    else:
+        sys.exit(f"Schedule not found: {sched_path}. Supply a CSV or explicitly use --use-built-in.")
+
     today = datetime.now().date()
     events = build_events(today)
 
@@ -288,6 +302,11 @@ def main():
     if today.weekday() != 6 and not args.any_day:
         sys.exit("Today is not Sunday. Use --any-day to run anyway.")
 
+    # Fail before touching the stage if the configured timer is unavailable.
+    try:
+        find_timer()
+    except Exception as exc:
+        sys.exit(f"Preflight failed: {exc}")
     print(f"Scheduler running for {today}. Leave this window open. Ctrl+C to stop.")
     fired = set()
     now = datetime.now()
