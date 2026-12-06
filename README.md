@@ -96,6 +96,10 @@ before the end. Put the real schedule back afterwards.
    or double-click `start.bat` on Windows (edit the port inside it first).
 3. **Leave the window open** for the whole service. Press `Ctrl+C` to stop it.
 
+If the schedule file is missing, the scheduler exits rather than silently using an example schedule. The configured timer is checked before a live run. On shutdown, the scheduler attempts to stop the timer and clear stage messages.
+
+At adjacent items, the next countdown starts on schedule while the preceding time-up message may continue flashing for its configured duration.
+
 Start it before the first item. If you start it in the middle of an item, the
 script joins that item and runs the timer for the time that is left.
 
@@ -125,7 +129,7 @@ First Service,07:35,07:50,Praise and Worship
 Tips:
 - Use 24-hour time: 1:30 PM is `13:30`.
 - Open it in Excel, Google Sheets or Notepad. Save as plain **CSV**.
-- Each row's timer length is `end − start`.
+- Each row's timer length is `end − start`. Items must not overlap, even across services. Adjacent items are allowed.
 - If a row is wrong (for example, the end is before the start), the script stops
   and tells you which line to fix.
 - You can send a photo of your printed order of service to an AI assistant and
@@ -157,6 +161,7 @@ Near the top of `propresenter_scheduler.py`:
 | `--dry-run`      | Print today's schedule only                       |
 | `--test-message` | Flash the warning and TIME IS UP once, then exit  |
 | `--schedule FILE`| Use a different schedule file                     |
+| `--use-built-in` | Explicitly use the built-in example schedule instead of a CSV |
 | `--any-day`      | Allow running on a day that is not Sunday         |
 
 ## Troubleshooting
@@ -195,3 +200,7 @@ triggering, a small settings file, or a simple window instead of the console.
 ## License
 
 MIT. See `LICENSE`.
+
+## Automated tests
+
+Run `python -m unittest discover -v` from the repository folder. The tests mock ProPresenter calls; a rehearsal against the actual installation is still required.
